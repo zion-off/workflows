@@ -198,45 +198,13 @@ jobs:
           print(f"Restored {files} files into {', '.join(outputs)}")
           PY
 
-      - name: Log into AWS
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/deploy-${{ github.event.repository.name }}
-          aws-region: ${{ env.AWS_REGION }}
-
       - name: Load deploy credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          params="$(aws ssm get-parameters-by-path \
-            --path "/deploy/${REPO}" \
-            --with-decryption \
-            --query 'Parameters[].{name: Name, type: Type, value: Value}' \
-            --output json)"
-
-          count="$(jq length <<< "$params")"
-          if [ "$count" -eq 0 ]; then
-            echo "::notice::No parameters under /deploy/${REPO}"
-            exit 0
-          fi
-
-          for ((i = 0; i < count; i++)); do
-            name="$(jq -r ".[$i].name" <<< "$params")"
-            type="$(jq -r ".[$i].type" <<< "$params")"
-            value="$(jq -r ".[$i].value" <<< "$params")"
-            if [ "$type" = "SecureString" ]; then
-              while IFS= read -r line; do
-                if [ -n "$line" ]; then echo "::add-mask::${line}"; fi
-              done <<< "$value"
-            fi
-            delimiter="EOF_$(openssl rand -hex 16)"
-            {
-              echo "${name##*/}<<${delimiter}"
-              printf '%s\n' "$value"
-              echo "$delimiter"
-            } >> "$GITHUB_ENV"
-          done
-          echo "Loaded ${count} parameters from /deploy/${REPO}"
+        uses: $/actions/load-credentials
+        with:
+          repo: ${{ env.REPO }}
+          prefix: deploy
+          aws-account-id: ${{ env.AWS_ACCOUNT_ID }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
