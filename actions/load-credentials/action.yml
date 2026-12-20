@@ -1,0 +1,62 @@
+name: load-credentials
+description: Assumes the <prefix>-<repo> role and exports the parameters under /<prefix>/<repo> as environment variables.
+
+inputs:
+  repo:
+    description: Repository name, which names the role and the SSM path.
+    required: true
+  prefix:
+    description: Names the role as <prefix>-<repo> and the SSM path as /<prefix>/<repo>.
+    required: true
+  aws-account-id:
+    description: AWS account that holds the role and the parameters.
+    required: true
+  aws-region:
+    description: Region of the SSM parameters.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Log into AWS
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/${{ inputs.prefix }}-${{ inputs.repo }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Load parameters
+      shell: bash
+      env:
+        REPO: ${{ inputs.repo }}
+        PREFIX: ${{ inputs.prefix }}
+      run: |
+        set -euo pipefail
+        params="$(aws ssm get-parameters-by-path \
+          --path "/${PREFIX}/${REPO}" \
+          --with-decryption \
+          --query 'Parameters[].{name: Name, type: Type, value: Value}' \
+          --output json)"
+
+        count="$(jq length <<< "$params")"
+        if [ "$count" -eq 0 ]; then
+          echo "::notice::No parameters under /${PREFIX}/${REPO}"
+          exit 0
+        fi
+
+        for ((i = 0; i < count; i++)); do
+          name="$(jq -r ".[$i].name" <<< "$params")"
+          type="$(jq -r ".[$i].type" <<< "$params")"
+          value="$(jq -r ".[$i].value" <<< "$params")"
+          if [ "$type" = "SecureString" ]; then
+            while IFS= read -r line; do
+              if [ -n "$line" ]; then echo "::add-mask::${line}"; fi
+            done <<< "$value"
+          fi
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "${name##*/}<<${delimiter}"
+            printf '%s\n' "$value"
+            echo "$delimiter"
+          } >> "$GITHUB_ENV"
+        done
+        echo "Loaded ${count} parameters from /${PREFIX}/${REPO}"
