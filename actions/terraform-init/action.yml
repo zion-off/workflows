@@ -1,0 +1,43 @@
+name: terraform-init
+description: Installs Terraform and initializes the repository's state in the shared state bucket.
+
+inputs:
+  repo:
+    description: Repository name, which names the state key projects/<repo>/terraform.tfstate.
+    required: true
+  working-directory:
+    description: Terraform directory.
+    required: true
+  terraform-version:
+    description: Terraform version.
+    required: false
+    default: latest
+  state-bucket:
+    description: Bucket that holds the state.
+    required: true
+  aws-region:
+    description: Region of the state bucket.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      with:
+        terraform_version: ${{ inputs.terraform-version }}
+        terraform_wrapper: false
+
+    - name: terraform init
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        REPO: ${{ inputs.repo }}
+        STATE_BUCKET: ${{ inputs.state-bucket }}
+        AWS_REGION: ${{ inputs.aws-region }}
+      run: |
+        terraform init \
+          -backend-config="bucket=${STATE_BUCKET}" \
+          -backend-config="key=projects/${REPO}/terraform.tfstate" \
+          -backend-config="region=${AWS_REGION}" \
+          -backend-config="use_lockfile=true" \
+          -backend-config="encrypt=true"
