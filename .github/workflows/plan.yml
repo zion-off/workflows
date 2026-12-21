@@ -1,0 +1,103 @@
+name: plan
+
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: Build command, run at the repository root.
+        type: string
+        default: ""
+      build-output:
+        description: Paths the build writes that Terraform reads, one per line.
+        type: string
+        default: ""
+      node-version:
+        description: Node.js version to install.
+        type: string
+        default: ""
+      working-directory:
+        description: Terraform directory.
+        type: string
+        default: infra
+      terraform-version:
+        description: Terraform version.
+        type: string
+        default: latest
+
+env:
+  AWS_ACCOUNT_ID: "578314019836"
+  AWS_REGION: ap-southeast-2
+  STATE_BUCKET: 578314019836-tfstate
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: $/actions/build
+        with:
+          build: ${{ inputs.build }}
+          build-output: ${{ inputs.build-output }}
+          node-version: ${{ inputs.node-version }}
+
+  plan:
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: plan-${{ github.repository }}-${{ github.ref }}-${{ github.actor }}
+      cancel-in-progress: true
+    env:
+      REPO: ${{ github.event.repository.name }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: $/actions/restore-build-output
+        with:
+          build-output: ${{ inputs.build-output }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Load plan credentials
+        uses: $/actions/load-credentials
+        with:
+          repo: ${{ env.REPO }}
+          prefix: plan
+          variables-prefix: deploy
+          aws-account-id: ${{ env.AWS_ACCOUNT_ID }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: $/actions/terraform-init
+        with:
+          repo: ${{ env.REPO }}
+          working-directory: ${{ inputs.working-directory }}
+          terraform-version: ${{ inputs.terraform-version }}
+          state-bucket: ${{ env.STATE_BUCKET }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform plan
+        id: plan
+        working-directory: ${{ inputs.working-directory }}
+        run: terraform plan -lock=false -out=tfplan
+
+      - name: Summarize the plan
+        if: always()
+        uses: $/actions/plan-summary
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          commit: ${{ github.sha }}
+          outcome: ${{ steps.plan.outcome }}
