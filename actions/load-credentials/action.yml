@@ -8,6 +8,10 @@ inputs:
   prefix:
     description: Names the role as <prefix>-<repo> and the SSM path as /<prefix>/<repo>.
     required: true
+  variables-prefix:
+    description: If set, also exports the TF_VAR_ parameters under /<variables-prefix>/<repo>, each read by name.
+    required: false
+    default: ""
   aws-account-id:
     description: AWS account that holds the role and the parameters.
     required: true
@@ -37,3 +41,42 @@ runs:
           --query 'Parameters[].{name: Name, type: Type, value: Value}' \
           --output json |
           "${GITHUB_ACTION_PATH}/export-parameters.sh" "/${PREFIX}/${REPO}"
+
+    - name: Load variables
+      if: inputs.variables-prefix != ''
+      shell: bash
+      env:
+        REPO: ${{ inputs.repo }}
+        VARIABLES_PREFIX: ${{ inputs.variables-prefix }}
+      run: |
+        set -euo pipefail
+        umask 077
+        path="/${VARIABLES_PREFIX}/${REPO}"
+        parts="$(mktemp -d "${RUNNER_TEMP}/variables.XXXXXX")"
+        trap 'rm -rf "$parts"' EXIT
+
+        names="$(aws ssm describe-parameters \
+          --parameter-filters "Key=Path,Option=OneLevel,Values=${path}" \
+          --query 'Parameters[].Name' \
+          --output json |
+          jq -c '[.[] | select(test("/TF_VAR_[^/]+$"))]')"
+        total="$(jq length <<< "$names")"
+
+        for ((i = 0; i < total; i += 10)); do
+          mapfile -t batch < <(jq -r ".[$i:$((i + 10))][]" <<< "$names")
+          aws ssm get-parameters \
+            --names "${batch[@]}" \
+            --with-decryption \
+            --query 'Parameters[].{name: Name, type: Type, value: Value}' \
+            --output json > "${parts}/${i}.json"
+        done
+
+        if [ "$total" -eq 0 ]; then
+          echo '[]' > "${parts}/none.json"
+        fi
+        loaded="$(jq -s 'add' "${parts}"/*.json)"
+        if [ "$(jq length <<< "$loaded")" -ne "$total" ]; then
+          echo "::error::Read $(jq length <<< "$loaded") of ${total} TF_VAR parameters under ${path}."
+          exit 1
+        fi
+        "${GITHUB_ACTION_PATH}/export-parameters.sh" "${path} (TF_VAR)" <<< "$loaded"
